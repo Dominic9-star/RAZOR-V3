@@ -1,6 +1,6 @@
 0
 #property copyright "RAZOR"
-#property version   "3.00"
+#property version   "3.10"
 #property strict
 #property description "RAZOR Ultra-Fast XAUUSD Momentum Scalper"
 
@@ -21,7 +21,7 @@ input ulong  MagicNumber             = 27112026;
 //==================================================
 // 2. MOMENTUM CONFIGURATION
 //==================================================
-
+input int MaximumHoldingSeconds       = 60;
 input int    LookbackTicks            = 20;
 input double MomentumMoveUSD          = 0.30;
 input double MaxSpreadPoints          = 50;
@@ -71,6 +71,7 @@ ulong LastEntryTime = 0;
 int OnInit()
 {
    if(LookbackTicks < 2 || LookbackTicks > 20 ||
+      MaximumHoldingSeconds < 1 ||
       LotSize <= 0 ||
       MaxPositions < 1 ||
       MinimumProfitUSD <= 0 ||
@@ -94,14 +95,21 @@ int OnInit()
    trade.SetTypeFillingBySymbol(_Symbol);
    trade.SetAsyncMode(false);
 
+   if(!EventSetTimer(1))
+   {
+      Print("RAZOR: Could not start one-second timer.");
+      return INIT_FAILED;
+   }
+
    RefreshStatistics();
    DisplayStatistics();
 
    Print("================================");
-   Print("RAZOR V3.00 INITIALIZED");
+   Print("RAZOR V3.10 INITIALIZED");
    Print("Symbol: ", _Symbol);
    Print("Lot: ", LotSize);
    Print("Maximum positions: ", MaxPositions);
+   Print("Maximum holding time: ", MaximumHoldingSeconds, " seconds");
    Print("Minimum profit: $", MinimumProfitUSD);
    Print("Momentum movement: $", MomentumMoveUSD);
    Print("Trading enabled: ", EnableTrading);
@@ -183,6 +191,11 @@ double GetEstimatedNetProfit(ulong ticket)
 
 void MonitorPositions()
 {
+   datetime now = TimeTradeServer();
+
+   if(now <= 0)
+      now = TimeCurrent();
+
    for(int i = PositionsTotal() - 1; i >= 0; i--)
    {
       ulong ticket = PositionGetTicket(i);
@@ -197,31 +210,37 @@ void MonitorPositions()
          != MagicNumber)
          continue;
 
+      datetime openedAt =
+         (datetime)PositionGetInteger(POSITION_TIME);
+
+      long heldSeconds = (long)(now - openedAt);
+
       double net = GetEstimatedNetProfit(ticket);
 
-      // Profit target: $0.20 or more.
-      // Emergency loss protection: $2.00 or worse.
+      string exitReason = "";
 
-      if(net >= MinimumProfitUSD ||
-         net <= -MaxLossPerPositionUSD)
-      {
-         Print("RAZOR EXIT SIGNAL: ", ticket,
-               " Estimated net: ", net);
+      // Each position has its own independent 60-second limit.
+      if(heldSeconds >= MaximumHoldingSeconds)
+         exitReason = "MAXIMUM HOLDING TIME";
+      else if(net >= MinimumProfitUSD)
+         exitReason = "PROFIT TARGET";
+      else if(net <= -MaxLossPerPositionUSD)
+         exitReason = "EMERGENCY LOSS LIMIT";
 
-         bool result = trade.PositionClose(ticket);
+      if(exitReason == "")
+         continue;
 
-         if(result)
-         {
-            Print("RAZOR close request accepted: ", ticket);
-         }
-         else
-         {
-            Print("RAZOR close failed: ",
-                  trade.ResultRetcode(),
-                  " ",
-                  trade.ResultRetcodeDescription());
-         }
-      }
+      Print("RAZOR EXIT SIGNAL: Ticket=", ticket,
+            " Reason=", exitReason,
+            " Net estimate=$", DoubleToString(net, 2),
+            " Holding time=", heldSeconds, " seconds");
+
+      bool result = trade.PositionClose(ticket);
+
+      Print("RAZOR CLOSE REQUEST: Ticket=", ticket,
+            " Request result=", result,
+            " Retcode=", trade.ResultRetcode(),
+            " Description=", trade.ResultRetcodeDescription());
    }
 }
 
@@ -632,7 +651,7 @@ double CalculateWinRate()
 void DisplayStatistics()
 {
    string dashboard =
-      "\n========== RAZOR V3.00 ==========\n";
+      "\n========== RAZOR V3.10 ==========\n";
 
    dashboard +=
       "Symbol: " + _Symbol + "\n";
@@ -707,7 +726,17 @@ void OnTick()
 }
 
 //==================================================
-// 19. TRADE TRANSACTION EVENT
+// 19. ONE-SECOND POSITION MONITOR
+//==================================================
+
+void OnTimer()
+{
+   MonitorPositions();
+   DisplayStatistics();
+}
+
+//==================================================
+// 20. TRADE TRANSACTION EVENT
 //==================================================
 
 void OnTradeTransaction(
@@ -728,6 +757,7 @@ void OnTradeTransaction(
 
 void OnDeinit(const int reason)
 {
+   EventKillTimer();
    RefreshStatistics();
 
    Print("========== RAZOR STOPPED ==========");
